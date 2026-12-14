@@ -208,9 +208,36 @@ auto register_cdp_protocol_tests() -> void {
             expect(obj_id.has_value() && *obj_id == std::string{"obj-1"});
 
             const auto scopes_id = find_internal_property_object_id(
-                R"JSON({"result":[],"internalProperties":[{"name":"[[Scopes]]","value":{"type":"object","objectId":"scopes-9"}}]})JSON",
+                R"JSON({
+                  "result": [
+                    {"name": "length", "value": {"type": "number", "value": 2}},
+                    {"name": "name", "value": {"type": "string", "value": "registerCall"}},
+                    {"name": "prototype", "value": {"type": "object", "objectId": "proto-1"}}
+                  ],
+                  "internalProperties": [
+                    {"name": "[[Scopes]]", "value": {"type": "object", "objectId": "scopes-9"}}
+                  ]
+                })JSON",
                 "[[Scopes]]");
             expect(scopes_id.has_value() && *scopes_id == std::string{"scopes-9"});
+
+            const auto prop_ids = list_property_object_ids(
+                R"JSON({
+                  "result": [
+                    {"name": "n", "value": {"type": "number", "value": 42}},
+                    {"name": "s", "value": {"type": "string", "value": "hello"}},
+                    {"name": "t", "value": {"type": "function", "objectId": "obj-t"}}
+                  ]
+                })JSON");
+            expect(prop_ids.size() == 1_u);
+            expect(prop_ids[0] == std::string{"obj-t"});
+
+            expect(extract_remote_bool(R"JSON({"result":{"type":"boolean","value":true}})JSON") ==
+                   true);
+            expect(extract_remote_bool(R"JSON({"result":{"type":"boolean","value":false}})JSON") ==
+                   false);
+            expect(!extract_remote_bool(R"JSON({"result":{"type":"number","value":1}})JSON")
+                        .has_value());
         };
 
         "round-trips UTF-8 and UTF-16 including CJK and supplementary planes"_test = [] {

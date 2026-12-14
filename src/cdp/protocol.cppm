@@ -55,7 +55,7 @@ struct CdpRequest {
 struct RemoteObjectValue {
     std::string type;
     std::optional<std::string> objectId;
-    std::optional<bool> value;
+    std::optional<glz::raw_json> value;
 };
 
 struct PropertyDescriptor {
@@ -382,14 +382,18 @@ auto build_call_function_on(std::uint64_t id, std::string_view object_id,
     return std::move(*payload->result->objectId);
 }
 
-/// Extracts a boolean `result.value` from a `Runtime.callFunctionOn` result object.
+/// Extracts a boolean `result.value` from a `Runtime.evaluate` / `Runtime.callFunctionOn` result.
 /// @param result_json Raw JSON of the RPC `result` field.
 [[nodiscard]] auto extract_remote_bool(std::string_view result_json) -> std::optional<bool> {
     auto payload = detail::read_loose<detail::EvaluateResultPayload>(result_json);
     if (!payload || !payload->result || !payload->result->value) {
         return std::nullopt;
     }
-    return *payload->result->value;
+    bool flag = false;
+    if (glz::read_json(flag, payload->result->value->str)) {
+        return std::nullopt;
+    }
+    return flag;
 }
 
 /// Finds a named entry in `internalProperties` (e.g. `"[[Scopes]]"`) and returns its `objectId`.
