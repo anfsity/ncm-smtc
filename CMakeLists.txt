@@ -22,6 +22,7 @@ target_sources(
         FILES
             src/core/types.cppm
             src/core/log.cppm
+            src/core/cli.cppm
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
