@@ -48,3 +48,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -Wno-gnu-zero-variadic-macro-arguments
     )
 endif()
+add_executable(ncm-smtc src/main.cpp)
+target_compile_definitions(ncm-smtc PRIVATE NCM_SMTC_VERSION="${PROJECT_VERSION}")
+target_sources(
+    ncm-smtc
+    PRIVATE
+        FILE_SET CXX_MODULES
+        FILES
+            src/cdp/winhttp.cppm
+            src/smtc/winrt_smtc.cppm
+            src/app/bridge.cppm
+)
+target_link_libraries(
+    ncm-smtc
+    PRIVATE
+        ncm_smtc_core
+        winhttp
+        windowsapp
+        ole32
+)
