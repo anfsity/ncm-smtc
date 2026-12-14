@@ -48,6 +48,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             -Wno-gnu-zero-variadic-macro-arguments
     )
 endif()
+
 add_executable(ncm-smtc src/main.cpp)
 target_compile_definitions(ncm-smtc PRIVATE NCM_SMTC_VERSION="${PROJECT_VERSION}")
 target_sources(
@@ -67,3 +68,30 @@ target_link_libraries(
         windowsapp
         ole32
 )
+
+if(NCM_SMTC_BUILD_TESTS)
+    enable_testing()
+    set(BOOST_UT_DISABLE_MODULE ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        ut
+        GIT_REPOSITORY https://github.com/boost-ext/ut.git
+        GIT_TAG v2.3.1
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(ut)
+
+    add_executable(
+        ncm_smtc_tests
+        tests/test_main.cpp
+        tests/test_cli.cpp
+        tests/test_cdp_protocol.cpp
+        tests/test_state.cpp
+    )
+    target_link_libraries(
+        ncm_smtc_tests
+        PRIVATE
+            ncm_smtc_core
+            Boost::ut
+    )
+    add_test(NAME ncm_smtc_tests COMMAND ncm_smtc_tests)
+endif()
