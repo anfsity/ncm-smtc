@@ -4,9 +4,12 @@
 
 .DESCRIPTION
     1. Copies ncm-smtc.exe (and uninstall.ps1) into %LOCALAPPDATA%\ncm-smtc\.
-    2. Adds --remote-debugging-port=<Port> to NetEase Cloud Music shortcuts and HKCU Run autostart.
-    3. Registers silent autostart for ncm-smtc via conhost.exe --headless (no console window flash).
-    4. Starts ncm-smtc in the background immediately.
+    2. Adds --remote-debugging-port=<Port> to NetEase Cloud Music shortcuts and HKCU Run autostart,
+       preserving canonical System.AppUserModel.ID via IPropertyStore so Windows Taskbar grouping
+       and Start Menu entries stay bound to cloudmusic.exe.
+    3. Saves byte-exact backups of untouched shortcuts in %LOCALAPPDATA%\ncm-smtc\backups\.
+    4. Registers silent autostart for ncm-smtc via conhost.exe --headless (no console window flash).
+    5. Starts ncm-smtc in the background immediately.
 
 .EXAMPLE
     .\install.ps1
@@ -31,11 +34,232 @@ param(
 $ErrorActionPreference = "Stop"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "ncm-smtc"
+$BackupDir = Join-Path $InstallDir "backups"
 $InstalledExe = Join-Path $InstallDir "ncm-smtc.exe"
 $LogFile = Join-Path $InstallDir "ncm-smtc.log"
 $StateFile = Join-Path $InstallDir "install-state.json"
 $RunKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $DebugFlag = "--remote-debugging-port=$Port"
+
+if (-not ("NcmShortcutHelper" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public sealed class NcmShortcutInfo {
+    public string TargetPath;
+    public string Arguments;
+    public string AppUserModelId;
+}
+
+public static class NcmShortcutHelper {
+    private const uint STGM_READ = 0x00000000;
+    private const uint STGM_READWRITE = 0x00000002;
+    private const ushort VT_EMPTY = 0;
+    private const ushort VT_LPWSTR = 31;
+    private const int SHCNE_UPDATEDIR = 0x00001000;
+    private const int SHCNE_ASSOCCHANGED = 0x08000000;
+    private const uint SHCNF_IDLIST = 0x0000;
+    private const uint SHCNF_PATHW = 0x0005;
+
+    private static readonly PROPERTYKEY PKEY_AppUserModel_ID = new PROPERTYKEY {
+        fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),
+        pid = 5
+    };
+
+    private static readonly Guid[] KnownFolderGuids = new[] {
+        new Guid("6D809377-6AF0-444B-8957-A3773F02200E"), // ProgramFilesX64
+        new Guid("7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E"), // ProgramFilesX86
+        new Guid("905E63B6-C1BF-494E-B29C-65B732D3D21A"), // ProgramFiles
+        new Guid("F1B32785-6FBA-4FCF-9D55-7B8E7F157091"), // LocalAppData
+        new Guid("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D"), // RoamingAppData
+        new Guid("1AC14E77-02E7-4E5D-B744-2EB1AE5198B7"), // System
+        new Guid("F38BF404-1D43-42F2-9305-67DE0B28FC23"), // Windows
+    };
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct PROPERTYKEY {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct PROPVARIANT {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr ptr;
+    }
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW {
+        int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cch, IntPtr pfd, uint fFlags);
+        int GetIDList(out IntPtr ppidl);
+        int SetIDList(IntPtr pidl);
+        int GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cch);
+        int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cch);
+        int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cch);
+        int SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        int GetHotkey(out ushort pwHotkey);
+        int SetHotkey(ushort wHotkey);
+        int GetShowCmd(out int piShowCmd);
+        int SetShowCmd(int iShowCmd);
+        int GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cch, out int piIcon);
+        int SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        int SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        int Resolve(IntPtr hwnd, uint fFlags);
+        int SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPersistFile {
+        int GetClassID(out Guid pClassID);
+        int IsDirty();
+        int Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        int Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+        int SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        int GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore {
+        int GetCount(out uint cProps);
+        int GetAt(uint iProp, out PROPERTYKEY pkey);
+        int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+        int Commit();
+    }
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    private class ShellLink {}
+
+    [DllImport("ole32.dll")]
+    private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern void SHChangeNotify(int wEventId, uint uFlags, string dwItem1, IntPtr dwItem2);
+
+    [DllImport("shell32.dll")]
+    private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+    public static NcmShortcutInfo Read(string path) {
+        var link = (IShellLinkW)(new ShellLink());
+        try {
+            var pf = (IPersistFile)link;
+            Marshal.ThrowExceptionForHR(pf.Load(path, STGM_READ));
+
+            var target = new StringBuilder(1024);
+            link.GetPath(target, target.Capacity, IntPtr.Zero, 0);
+            if (target.Length == 0) {
+                link.GetPath(target, target.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH
+            }
+
+            var args = new StringBuilder(4096);
+            link.GetArguments(args, args.Capacity);
+
+            string aumid = "";
+            var ps = (IPropertyStore)link;
+            var key = PKEY_AppUserModel_ID;
+            PROPVARIANT pv;
+            if (ps.GetValue(ref key, out pv) == 0) {
+                try {
+                    if (pv.vt == VT_LPWSTR && pv.ptr != IntPtr.Zero) {
+                        aumid = Marshal.PtrToStringUni(pv.ptr) ?? "";
+                    }
+                } finally {
+                    PropVariantClear(ref pv);
+                }
+            }
+
+            return new NcmShortcutInfo {
+                TargetPath = target.ToString(),
+                Arguments = args.ToString(),
+                AppUserModelId = aumid
+            };
+        } finally {
+            Marshal.ReleaseComObject(link);
+        }
+    }
+
+    public static void Patch(string path, string newArgs, string aumid) {
+        var link = (IShellLinkW)(new ShellLink());
+        try {
+            var pf = (IPersistFile)link;
+            Marshal.ThrowExceptionForHR(pf.Load(path, STGM_READWRITE));
+            Marshal.ThrowExceptionForHR(link.SetArguments(newArgs ?? ""));
+
+            var ps = (IPropertyStore)link;
+            var key = PKEY_AppUserModel_ID;
+            if (!string.IsNullOrEmpty(aumid)) {
+                var pv = new PROPVARIANT {
+                    vt = VT_LPWSTR,
+                    ptr = Marshal.StringToCoTaskMemUni(aumid)
+                };
+                try {
+                    Marshal.ThrowExceptionForHR(ps.SetValue(ref key, ref pv));
+                    Marshal.ThrowExceptionForHR(ps.Commit());
+                } finally {
+                    Marshal.FreeCoTaskMem(pv.ptr);
+                }
+            }
+
+            Marshal.ThrowExceptionForHR(pf.Save(path, true));
+            pf.SaveCompleted(path);
+        } finally {
+            Marshal.ReleaseComObject(link);
+        }
+    }
+
+    public static string GetCanonicalAppUserModelId(string exePath) {
+        if (string.IsNullOrWhiteSpace(exePath)) return "";
+        string full = Path.GetFullPath(exePath);
+        string bestPrefix = null;
+        string bestGuid = null;
+
+        foreach (var rawGuid in KnownFolderGuids) {
+            Guid guid = rawGuid;
+            IntPtr pPath;
+            if (SHGetKnownFolderPath(ref guid, 0, IntPtr.Zero, out pPath) != 0 || pPath == IntPtr.Zero) {
+                continue;
+            }
+            string folder;
+            try {
+                folder = Marshal.PtrToStringUni(pPath);
+            } finally {
+                Marshal.FreeCoTaskMem(pPath);
+            }
+            if (string.IsNullOrEmpty(folder)) continue;
+            string prefix = folder.TrimEnd('\\') + "\\";
+            if (full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+                if (bestPrefix == null || prefix.Length > bestPrefix.Length) {
+                    bestPrefix = prefix;
+                    bestGuid = "{" + guid.ToString("D").ToUpperInvariant() + "}";
+                }
+            }
+        }
+
+        if (bestPrefix != null) {
+            return bestGuid + "\\" + full.Substring(bestPrefix.Length);
+        }
+        return full;
+    }
+
+    public static void NotifyShell(string[] directories) {
+        foreach (var dir in directories) {
+            if (!string.IsNullOrEmpty(dir)) {
+                SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, dir, IntPtr.Zero);
+            }
+        }
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+    }
+}
+"@
+}
 
 function Resolve-SourceExe([string]$ExplicitPath) {
     if ($ExplicitPath) {
@@ -66,8 +290,18 @@ function Set-CdpFlag([string]$ArgLine, [string]$Flag) {
     return "$cleaned $Flag"
 }
 
+function Get-BackupPath([string]$ShortcutPath) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($ShortcutPath.ToLowerInvariant())
+        $hash = ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join ""
+        return Join-Path $BackupDir ($hash.Substring(0, 16) + ".lnk")
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Get-NetEaseShortcuts {
-    $wshell = New-Object -ComObject WScript.Shell
     $roots = @(
         (Join-Path $env:USERPROFILE "Desktop"),
         (Join-Path $env:PUBLIC "Desktop"),
@@ -78,13 +312,13 @@ function Get-NetEaseShortcuts {
     $results = @()
     foreach ($root in $roots) {
         if (-not (Test-Path $root)) { continue }
-        Get-ChildItem -Path $root -Recurse -Filter "*.lnk" -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem -Path $root -Recurse -Force -Filter "*.lnk" -ErrorAction SilentlyContinue | ForEach-Object {
             try {
-                $sc = $wshell.CreateShortcut($_.FullName)
-                if ($sc.TargetPath -and ($sc.TargetPath -match '(?i)\\cloudmusic\.exe$')) {
+                $info = [NcmShortcutHelper]::Read($_.FullName)
+                if ($info.TargetPath -and ($info.TargetPath -match '(?i)\\cloudmusic\.exe$')) {
                     $results += [PSCustomObject]@{
-                        Path     = $_.FullName
-                        Shortcut = $sc
+                        Path = $_.FullName
+                        Info = $info
                     }
                 }
             } catch {
@@ -97,11 +331,29 @@ function Get-NetEaseShortcuts {
 
 $sourceExe = Resolve-SourceExe $ExePath
 
+# Preserve any existing shortcut backup map across re-runs.
+$shortcutBackups = @{}
+if (Test-Path $StateFile) {
+    try {
+        $prevState = Get-Content -Raw $StateFile | ConvertFrom-Json
+        if ($prevState.shortcut_backups) {
+            foreach ($prop in $prevState.shortcut_backups.PSObject.Properties) {
+                if ($prop.Value -and (Test-Path $prop.Value)) {
+                    $shortcutBackups[$prop.Name] = [string]$prop.Value
+                }
+            }
+        }
+    } catch {
+        # Ignore malformed previous state.
+    }
+}
+
 # 1. Stop any running instance and install binary into %LOCALAPPDATA%\ncm-smtc.
 Get-Process -Name "ncm-smtc" -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 200
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
 Copy-Item -Path $sourceExe -Destination $InstalledExe -Force
 
 $uninstallSrc = Join-Path $PSScriptRoot "uninstall.ps1"
@@ -112,17 +364,33 @@ Write-Host "[OK] Installed binary: $InstalledExe"
 
 $patchedShortcuts = @()
 $skippedAdminShortcuts = @()
+$touchedDirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
 
-# 2. Patch NetEase Cloud Music .lnk shortcuts.
+# 2. Patch NetEase Cloud Music .lnk shortcuts while preserving canonical AppUserModelID.
 if (-not $SkipShortcuts) {
     foreach ($item in (Get-NetEaseShortcuts)) {
-        $sc = $item.Shortcut
-        $updatedArgs = Set-CdpFlag $sc.Arguments $DebugFlag
-        if ($updatedArgs -ne $sc.Arguments) {
+        $info = $item.Info
+        $updatedArgs = Set-CdpFlag $info.Arguments $DebugFlag
+        $desiredAumid = $info.AppUserModelId
+        if ([string]::IsNullOrWhiteSpace($desiredAumid) -or $desiredAumid.StartsWith("Microsoft.AutoGenerated.", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $desiredAumid = [NcmShortcutHelper]::GetCanonicalAppUserModelId($info.TargetPath)
+        }
+
+        $needsUpdate = ($updatedArgs -ne $info.Arguments) -or ($desiredAumid -ne $info.AppUserModelId)
+        if ($needsUpdate) {
             try {
-                $sc.Arguments = $updatedArgs
-                $sc.Save()
+                # Back up untouched shortcuts once before adding our CDP flag.
+                if (-not ($info.Arguments -match '(?:^|\s)--remote-debugging-port=\d+') -and (-not $shortcutBackups.ContainsKey($item.Path))) {
+                    $backupPath = Get-BackupPath $item.Path
+                    if (-not (Test-Path $backupPath)) {
+                        Copy-Item -Path $item.Path -Destination $backupPath -Force
+                    }
+                    $shortcutBackups[$item.Path] = $backupPath
+                }
+
+                [NcmShortcutHelper]::Patch($item.Path, $updatedArgs, $desiredAumid)
                 $patchedShortcuts += $item.Path
+                [void]$touchedDirs.Add((Split-Path -Parent $item.Path))
                 Write-Host "[OK] Patched shortcut: $($item.Path)"
             } catch [System.UnauthorizedAccessException] {
                 $skippedAdminShortcuts += $item.Path
@@ -135,6 +403,10 @@ if (-not $SkipShortcuts) {
             $patchedShortcuts += $item.Path
             Write-Host "[OK] Shortcut already configured: $($item.Path)"
         }
+    }
+
+    if ($touchedDirs.Count -gt 0) {
+        [NcmShortcutHelper]::NotifyShell([string[]]@($touchedDirs))
     }
 }
 
@@ -172,6 +444,7 @@ $state = [PSCustomObject]@{
     timeline_offset_ms  = $TimelineOffsetMs
     installed_exe       = $InstalledExe
     patched_shortcuts   = $patchedShortcuts
+    shortcut_backups    = $shortcutBackups
     patched_cloudmusic  = $patchedCloudMusicRun
 }
 $state | ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile -Encoding UTF8
