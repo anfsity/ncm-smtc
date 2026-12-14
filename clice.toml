@@ -1,0 +1,23 @@
+# clice language server configuration
+# Schema: https://clice.io/clice-config.schema.json
+
+default_configuration = "dev"
+
+[[rules]]
+patterns = ["build/**/_deps/**"]
+skip_function_body = true
+background_index = false
+lint = false
+format = false
+
+[[rules]]
+configuration = "dev"
+compile_commands = ["build/dev"]
+
+[[rules]]
+configuration = "debug"
+compile_commands = ["build/debug"]
+
+[[rules]]
+configuration = "release"
+compile_commands = ["build/release"]
