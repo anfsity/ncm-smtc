@@ -274,6 +274,18 @@ public:
                 detail::format_win32_error("WinHttpSetOption(UPGRADE)", GetLastError()));
         }
 
+        // NOTE: WinHTTP's default 30 s WebSocket keepalive sends unsolicited PING frames that
+        // Chromium 91's CEF DevTools server resets with Win32 error 12030 whenever the page is
+        // idle (e.g. paused). Disable keepalive (INFINITE, falling back to ~24.8 days) before
+        // completing the upgrade.
+        DWORD keepalive_ms = INFINITE;
+        if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL,
+                              &keepalive_ms, sizeof(keepalive_ms))) {
+            keepalive_ms = 0x7FFFFFFF;
+            WinHttpSetOption(request.get(), WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL,
+                             &keepalive_ms, sizeof(keepalive_ms));
+        }
+
         if (!WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
             return std::unexpected(
@@ -296,6 +308,8 @@ public:
         DWORD infinite_timeout = 0;
         WinHttpSetOption(ws, WINHTTP_OPTION_RECEIVE_TIMEOUT, &infinite_timeout,
                          sizeof(infinite_timeout));
+        WinHttpSetOption(ws, WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL, &keepalive_ms,
+                         sizeof(keepalive_ms));
 
         auto client = std::unique_ptr<WebSocketClient>(new WebSocketClient());
         client->session_ = std::move(session);
