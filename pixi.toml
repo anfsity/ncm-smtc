@@ -1,0 +1,35 @@
+[workspace]
+name = "ncm-smtc"
+version = "0.1.0"
+description = "Non-intrusive Windows SMTC bridge for NetEase Cloud Music 3.x via CEF CDP"
+channels = ["conda-forge"]
+platforms = ["win-64"]
+
+[dependencies]
+cmake = ">=3.31"
+ninja = "*"
+
+[feature.format.dependencies]
+clang-format = ">=20"
+
+[feature.ci.dependencies]
+clangxx = "22.*"
+clang-tools = "22.*"
+lld = "22.*"
+
+[environments]
+default = []
+format = ["format"]
+ci = ["ci"]
+
+[tasks]
+configure = "cmake --preset dev"
+build = { cmd = "cmake --build --preset dev", depends-on = ["configure"] }
+test = { cmd = "ctest --preset dev --output-on-failure", depends-on = ["build"] }
+configure-release = "cmake --preset release"
+build-release = { cmd = "cmake --build --preset release", depends-on = ["configure-release"] }
+clean = "cmake -E rm -rf build"
+
+[feature.format.tasks]
+format = "pwsh -NoProfile -Command \"Get-ChildItem -Path src,tests -Recurse -Include *.cpp,*.cppm,*.h,*.hpp | ForEach-Object { clang-format -i $_.FullName }\""
+format-check = "pwsh -NoProfile -Command \"Get-ChildItem -Path src,tests -Recurse -Include *.cpp,*.cppm,*.h,*.hpp | ForEach-Object { clang-format --dry-run --Werror $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }\""
