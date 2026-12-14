@@ -31,5 +31,5 @@ build-release = { cmd = "cmake --build --preset release", depends-on = ["configu
 clean = "cmake -E rm -rf build"
 
 [feature.format.tasks]
-format = "pwsh -NoProfile -Command \"Get-ChildItem -Path src,tests -Recurse -Include *.cpp,*.cppm,*.h,*.hpp | ForEach-Object { clang-format -i $_.FullName }\""
-format-check = "pwsh -NoProfile -Command \"Get-ChildItem -Path src,tests -Recurse -Include *.cpp,*.cppm,*.h,*.hpp | ForEach-Object { clang-format --dry-run --Werror $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }\""
+format = "pwsh -NoProfile -Command 'Get-ChildItem -Path src,tests -Recurse -Include *.cpp,*.cppm,*.h,*.hpp | ForEach-Object { clang-format -i $_.FullName }'"
+format-check = "pwsh -NoProfile -Command 'Get-ChildItem -Path src,tests -Recurse -Include *.cpp,*.cppm,*.h,*.hpp | ForEach-Object { clang-format --dry-run --Werror $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }'"
