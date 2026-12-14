@@ -1,0 +1,39 @@
+# Default ignore everything (allowlist-based .gitignore)
+*
+
+# Allow directory traversal so nested allowlist rules work
+!*/
+
+# Repository metadata & tooling config
+!/.gitignore
+!/.gitattributes
+!/.clang-format
+!/.clang-tidy
+!/.github/**
+!/README.md
+!/LICENSE
+!/CMakeLists.txt
+!/CMakePresets.json
+!/clice.toml
+!/pixi.toml
+!/pixi.lock
+
+# Project directories
+!/docs/**
+!/include/**
+!/scripts/**
+!/src/**
+!/tests/**
+
+# Never descend into build/cache/IDE directories
+.cache/
+.clice/
+.git/
+.idea/
+.pixi/
+.vs/
+.vscode/
+build/
+out/
+dist/
+bazel-*/
