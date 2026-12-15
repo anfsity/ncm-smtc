@@ -71,6 +71,7 @@
     lastPlayId: '',
     lastSnapJson: '',
     legacyHacker: null,
+    store: null,
     unsub: null,
     retryTimer: null,
     nativeRegistrations: [],
@@ -198,6 +199,59 @@
         return 'action-unavailable';
       }
 
+      if (action === 'shuffle' || action === 'repeat' || action === 'rate') {
+        const store = this.store || findReduxStore();
+        if (!store || typeof store.dispatch !== 'function') {
+          return 'redux-unavailable';
+        }
+        this.store = store;
+        const playing = (store.getState && store.getState().playing) || {};
+
+        if (action === 'shuffle') {
+          let target = 'playRandom';
+          if (!arg) {
+            const prev = playing.lastPlayingMode;
+            target =
+              prev === 'playCycle' || prev === 'playOneCycle' || prev === 'playOrder'
+                ? prev
+                : 'playCycle';
+          }
+          store.dispatch({
+            type: 'playing/switchPlayingMode',
+            payload: { playingMode: target, HeartBeatFlage: false },
+          });
+          return 'shuffle-ok:' + target;
+        }
+
+        if (action === 'repeat') {
+          const modeMap = {
+            none: 'playOrder',
+            track: 'playOneCycle',
+            list: 'playCycle',
+          };
+          const target = modeMap[String(arg)] || 'playCycle';
+          store.dispatch({
+            type: 'playing/switchPlayingMode',
+            payload: { playingMode: target, HeartBeatFlage: false },
+          });
+          return 'repeat-ok:' + target;
+        }
+
+        if (action === 'rate') {
+          const parsed = Number(arg);
+          if (!Number.isFinite(parsed) || parsed <= 0) {
+            return 'rate-invalid';
+          }
+          const clamped = Math.min(2.0, Math.max(0.5, parsed));
+          const isVoice = playing.resourceType === 'voice';
+          store.dispatch({
+            type: 'playing/switchPlayingSpeed',
+            payload: { playingSpeed: clamped, isTrack: !isVoice },
+          });
+          return 'rate-ok:' + clamped;
+        }
+      }
+
       return 'unsupported';
     },
   };
@@ -300,6 +354,11 @@
         state.lastPlayId = playId;
       }
 
+      const isVoice = playing.resourceType === 'voice';
+      const rawSpeed = isVoice
+        ? playing.playingSpeed
+        : (playing.playingSpeedTrack ?? playing.playingSpeed);
+
       const snap = {
         play_id: playId || state.lastPlayId,
         track_id: track.id != null ? String(track.id) : '',
@@ -311,7 +370,7 @@
         duration_ms: Number(track.duration || 0) || 0,
         playing_state: typeof playing.playingState === 'number' ? playing.playingState : null,
         playing_mode: typeof playing.playingMode === 'string' ? playing.playingMode : null,
-        playing_speed: typeof playing.playingSpeed === 'number' ? playing.playingSpeed : null,
+        playing_speed: typeof rawSpeed === 'number' ? rawSpeed : null,
       };
 
       const serialized = JSON.stringify(snap);
@@ -326,6 +385,7 @@
   const bindRedux = () => {
     const store = findReduxStore();
     if (!store) return false;
+    state.store = store;
     emitSnapshot(store);
     state.unsub = store.subscribe(() => emitSnapshot(store));
     return true;

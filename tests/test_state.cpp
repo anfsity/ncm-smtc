@@ -98,13 +98,21 @@ auto register_state_tests() -> void {
             expect(rnd.shuffle);
             expect(rnd.repeat == RepeatMode::List);
 
-            const auto one = map_ncm_play_mode("playOne");
+            const auto one = map_ncm_play_mode("playOneCycle");
             expect(!one.shuffle);
             expect(one.repeat == RepeatMode::Track);
+
+            const auto one_legacy = map_ncm_play_mode("playOne");
+            expect(!one_legacy.shuffle);
+            expect(one_legacy.repeat == RepeatMode::Track);
 
             const auto order = map_ncm_play_mode("playOrder");
             expect(!order.shuffle);
             expect(order.repeat == RepeatMode::None);
+
+            const auto cycle = map_ncm_play_mode("playCycle");
+            expect(!cycle.shuffle);
+            expect(cycle.repeat == RepeatMode::List);
 
             const auto loop = map_ncm_play_mode("playLoop");
             expect(!loop.shuffle);

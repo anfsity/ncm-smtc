@@ -37,13 +37,16 @@ struct PlayModeMapping {
 
 namespace detail {
 
-constexpr std::array<std::pair<std::string_view, PlayModeMapping>, 6> kPlayModeTable{{
+constexpr std::array<std::pair<std::string_view, PlayModeMapping>, 9> kPlayModeTable{{
     {"playRandom", {.shuffle = true, .repeat = RepeatMode::List}},
     {"playAi", {.shuffle = true, .repeat = RepeatMode::List}},
     {"playHeart", {.shuffle = true, .repeat = RepeatMode::List}},
+    {"playOneCycle", {.shuffle = false, .repeat = RepeatMode::Track}},
     {"playOne", {.shuffle = false, .repeat = RepeatMode::Track}},
     {"singleLoop", {.shuffle = false, .repeat = RepeatMode::Track}},
     {"playOrder", {.shuffle = false, .repeat = RepeatMode::None}},
+    {"playCycle", {.shuffle = false, .repeat = RepeatMode::List}},
+    {"playLoop", {.shuffle = false, .repeat = RepeatMode::List}},
 }};
 
 // NOTE: NetEase uses inverted enum values between Redux and native audio events:

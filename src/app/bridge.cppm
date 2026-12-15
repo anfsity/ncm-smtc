@@ -61,6 +61,12 @@ constexpr std::array<std::pair<SmtcCommandKind, std::string_view>, 4> kActionCom
     {SmtcCommandKind::Previous, "prev"},
 }};
 
+constexpr std::array<std::pair<RepeatMode, std::string_view>, 3> kRepeatCommandNames{{
+    {RepeatMode::None, "none"},
+    {RepeatMode::Track, "track"},
+    {RepeatMode::List, "list"},
+}};
+
 /// Returns a monotonic steady-clock timestamp in milliseconds for drift and debounce calculations.
 auto monotonic_ms() noexcept -> std::int64_t {
     using namespace std::chrono;
@@ -458,9 +464,26 @@ private:
                        cmd.position_ms, sec, play_id);
             expr = std::format(
                 "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('seek', {:.6f})", sec);
+        } else if (cmd.kind == SmtcCommandKind::SetShuffle) {
+            log::debug("SMTC shuffle requested -> {}", cmd.shuffle);
+            expr = std::format(
+                "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('shuffle', {})",
+                cmd.shuffle ? "true" : "false");
+        } else if (cmd.kind == SmtcCommandKind::SetRepeat) {
+            const auto it = std::ranges::find(detail::kRepeatCommandNames, cmd.repeat,
+                                              &std::pair<RepeatMode, std::string_view>::first);
+            const std::string_view mode_name =
+                it != detail::kRepeatCommandNames.end() ? it->second : "list";
+            log::debug("SMTC repeat requested -> {}", mode_name);
+            expr = std::format(
+                "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('repeat', '{}')",
+                mode_name);
+        } else if (cmd.kind == SmtcCommandKind::SetPlaybackRate) {
+            log::debug("SMTC playback rate requested -> {:.3f}", cmd.playback_rate);
+            expr = std::format(
+                "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('rate', {:.3f})",
+                cmd.playback_rate);
         } else {
-            // TODO(smtc): wire SetShuffle, SetRepeat, and SetPlaybackRate back to NetEase Redux.
-            log::debug("SMTC control kind={} is not wired yet", static_cast<int>(cmd.kind));
             return;
         }
 
