@@ -138,7 +138,9 @@ public:
             metadata.track_id != metadata_.track_id || metadata.title != metadata_.title;
         const bool display_changed = !metadata.same_display_fields(metadata_);
 
-        if (metadata.duration_ms > 0 && (track_changed || duration_ms_ <= 0)) {
+        if (track_changed) {
+            duration_ms_ = metadata.duration_ms > 0 ? metadata.duration_ms : 0;
+        } else if (metadata.duration_ms > 0 && duration_ms_ <= 0) {
             duration_ms_ = metadata.duration_ms;
         }
 
@@ -159,10 +161,13 @@ public:
                 sink_.set_enabled(enabled_);
             }
             if (enabled_) {
-                sink_.set_metadata(metadata_);
-                if (duration_ms_ > 0) {
+                // NOTE: Update SMTC timeline (EndTime / Position) BEFORE set_metadata() so
+                // consumers reacting to MediaPropertiesChanged immediately see the new track's
+                // duration instead of the previous track's EndTime.
+                if (track_changed || duration_ms_ > 0) {
                     push_timeline(last_position_ms_, now_ms);
                 }
+                sink_.set_metadata(metadata_);
             }
         }
 

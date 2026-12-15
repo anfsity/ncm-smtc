@@ -27,6 +27,7 @@ struct MockSmtcSink final : ISmtcSink {
         std::int64_t dur_ms = 0;
     };
     std::vector<TimelinePush> timeline_pushes;
+    std::vector<std::string> call_order;
 
     double rate = 1.0;
     int rate_calls = 0;
@@ -50,10 +51,12 @@ struct MockSmtcSink final : ISmtcSink {
     auto set_metadata(const TrackMetadata& next) -> void override {
         metadata = next;
         ++metadata_calls;
+        call_order.push_back("metadata:" + next.title);
     }
 
     auto set_timeline(std::int64_t pos_ms, std::int64_t dur_ms) -> void override {
         timeline_pushes.push_back({.pos_ms = pos_ms, .dur_ms = dur_ms});
+        call_order.push_back("timeline:" + std::to_string(pos_ms) + "/" + std::to_string(dur_ms));
     }
 
     auto set_playback_rate(double next) -> void override {
@@ -271,6 +274,47 @@ auto register_state_tests() -> void {
             expect(sink.status == PlaybackStatus::Closed);
             expect(sm.current_play_id().empty());
             expect(sm.duration_ms() == 0_l);
+        };
+
+        "updates timeline duration before publishing metadata on track change"_test = [] {
+            MockSmtcSink sink;
+            PlayerStateMachine sm(sink);
+
+            TrackMetadata track_a;
+            track_a.track_id = "1";
+            track_a.title = "TrackA";
+            track_a.duration_ms = 235200;
+            expect(sm.on_track_snapshot(track_a, 2, std::nullopt, 1.0, 1000));
+            sm.on_play_progress("pid-a", 45.0, 0.5, 46000);
+
+            sink.call_order.clear();
+
+            TrackMetadata track_b;
+            track_b.track_id = "2";
+            track_b.title = "TrackB";
+            track_b.duration_ms = 200800;
+            expect(sm.on_track_snapshot(track_b, 2, std::nullopt, 1.0, 47000));
+
+            expect(sink.call_order.size() >= 2_u);
+            expect(sink.call_order[0] == std::string{"timeline:0/200800"});
+            expect(sink.call_order[1] == std::string{"metadata:TrackB"});
+
+            // Track change with unknown duration (0) must clear stale previous EndTime before
+            // metadata fires, then update once audioplayer.onLoad reports decoded duration.
+            sink.call_order.clear();
+            TrackMetadata track_c;
+            track_c.track_id = "3";
+            track_c.title = "TrackC";
+            track_c.duration_ms = 0;
+            expect(sm.on_track_snapshot(track_c, 2, std::nullopt, 1.0, 48000));
+            expect(sink.call_order.size() >= 2_u);
+            expect(sink.call_order[0] == std::string{"timeline:0/0"});
+            expect(sink.call_order[1] == std::string{"metadata:TrackC"});
+            expect(sm.duration_ms() == 0_l);
+
+            sm.on_audio_load("pid-c", 185.5, 48200);
+            expect(sm.duration_ms() == 185500_l);
+            expect(sink.timeline_pushes.back().dur_ms == 185500_l);
         };
     };
 }
