@@ -6,7 +6,7 @@
 
 Non-intrusive Windows **SMTC (System Media Transport Controls)** bridge for **NetEase Cloud Music 3.x**.
 
-Verified on NetEase Cloud Music **3.1.37** (Windows x64).
+Verified on NetEase Cloud Music **3.0.1 – 3.1.45** (tested on `3.0.1`, `3.1.0`, `3.1.31`, `3.1.37`, `3.1.45`; Windows x64).
 
 ---
 
@@ -16,7 +16,7 @@ NetEase Cloud Music 3.x ships a minimal built-in SMTC wrapper (`winrt_utils.dll`
 
 - **Full metadata**: title, all artists, album title, and 512×512 cover artwork.
 - **Lyric-accurate timeline**: real progress, total duration, post-seek re-anchoring, and configurable latency compensation (`--timeline-offset-ms`, default `-500ms`).
-- **Bidirectional controls**: Play, Pause, Next, Previous, and progress-bar Seek from Windows Quick Settings, media keys, and SMTC lyric apps (e.g. Lyricify, BetterLyrics).
+- **Bidirectional controls**: Play, Pause, Next, Previous, progress-bar Seek, Shuffle, Repeat, and Playback Rate from media keys, Windows Quick Settings, and SMTC clients (e.g. Lyricify, BetterLyrics).
 - **Resilient**: auto-reconnects across restarts, recovers from page reloads, and disables NetEase's built-in SMTC on connect to avoid duplicate sessions.
 
 ---
@@ -38,7 +38,7 @@ PlayerStateMachine
   │  Reconciles inverted Redux/native play states, throttles 33Hz ticks, applies offset
   ▼
 Windows SMTC (C++/WinRT headless MediaPlayer)
-  └─ Reverse controls ──► player.onaction / audioplayer.seek (+ DOM fallback)
+  └─ Reverse controls ──► player.onaction / audioplayer.seek / Redux (+ DOM fallback)
 ```
 
 NetEase registers its own renderer handlers in the `websdk` slot of `LegacyHacker`; `ncm-smtc` dynamically attaches to an unused slot (`pc-new` / `nej`) or chains cleanly without overwriting existing handlers, and normalizes native event payloads to named JSON objects before crossing CDP.
