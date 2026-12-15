@@ -355,9 +355,11 @@
       }
 
       const isVoice = playing.resourceType === 'voice';
-      const rawSpeed = isVoice
-        ? playing.playingSpeed
-        : (playing.playingSpeedTrack ?? playing.playingSpeed);
+      const trackSpeed =
+        typeof playing.playingSpeedTrack === 'number' && playing.playingSpeedTrack !== 1
+          ? playing.playingSpeedTrack
+          : playing.playingSpeed;
+      const rawSpeed = isVoice ? playing.playingSpeed : (trackSpeed ?? playing.playingSpeedTrack);
 
       const snap = {
         play_id: playId || state.lastPlayId,
