@@ -184,8 +184,8 @@ private:
     /// Walks `window.channel.registerCall`'s CDP `[[Scopes]]` closure chain to bind NetEase's
     /// internal `LegacyHacker` class onto `window.__ncmSmtcBridge.legacyHacker`, enabling exact
     /// `player.onaction` dispatch and free-slot native listener inspection.
-    auto try_bind_legacy_hacker(cdp::WebSocketClient& ws, std::vector<std::string>& deferred_events)
-        -> void {
+    [[nodiscard]] auto try_bind_legacy_hacker(cdp::WebSocketClient& ws,
+                                              std::vector<std::string>& deferred_events) -> bool {
         const auto eval_id = next_id();
         auto eval_res =
             cdp_call(ws, eval_id,
@@ -193,22 +193,22 @@ private:
                          eval_id, "window.channel && window.channel.registerCall", false, false),
                      deferred_events);
         if (!eval_res) {
-            return;
+            return false;
         }
         const auto fn_obj_id = cdp::extract_remote_object_id(*eval_res);
         if (!fn_obj_id) {
-            return;
+            return false;
         }
 
         const auto props_id = next_id();
         auto props_res = cdp_call(
             ws, props_id, cdp::build_get_properties(props_id, *fn_obj_id, false), deferred_events);
         if (!props_res) {
-            return;
+            return false;
         }
         const auto scopes_id = cdp::find_internal_property_object_id(*props_res, "[[Scopes]]");
         if (!scopes_id) {
-            return;
+            return false;
         }
 
         const auto scopes_props_id = next_id();
@@ -216,7 +216,7 @@ private:
             cdp_call(ws, scopes_props_id,
                      cdp::build_get_properties(scopes_props_id, *scopes_id, true), deferred_events);
         if (!scopes_res) {
-            return;
+            return false;
         }
 
         for (const auto& scope_obj_id : cdp::list_property_object_ids(*scopes_res)) {
@@ -235,18 +235,20 @@ private:
                     deferred_events);
                 if (probe_res && cdp::extract_remote_bool(*probe_res).value_or(false)) {
                     log::debug("bound LegacyHacker for player.onaction and free-slot lookup");
-                    return;
+                    return true;
                 }
             }
         }
 
-        log::warn("LegacyHacker not found in registerCall scopes; using native/DOM fallbacks");
+        return false;
     }
 
-    /// Injects `bootstrap.js`, binds `LegacyHacker`, attaches native listeners onto free slots,
-    /// and optionally disables NetEase's built-in SMTC. Safe to re-run after page reload.
+    /// Injects `bootstrap.js`, binds `LegacyHacker` (retrying on cold start until the app bundle
+    /// wraps `window.channel.registerCall`), attaches native listeners onto free slots, and
+    /// optionally disables NetEase's built-in SMTC. Safe to re-run after page reload.
     [[nodiscard]] auto inject_observer(cdp::WebSocketClient& ws,
-                                       std::vector<std::string>& deferred_events)
+                                       std::vector<std::string>& deferred_events,
+                                       const std::atomic<bool>& external_stop)
         -> std::expected<void, std::string> {
         const auto bind_id = next_id();
         if (auto r = cdp_call(ws, bind_id, cdp::build_add_binding(bind_id, detail::kBindingName),
@@ -262,11 +264,30 @@ private:
         if (!boot_res) {
             return std::unexpected(boot_res.error());
         }
-        if (!cdp::extract_remote_bool(*boot_res).value_or(false)) {
+        const bool redux_ready = cdp::extract_remote_bool(*boot_res).value_or(false);
+        if (!redux_ready) {
             log::debug("Redux store not mounted yet; bootstrap.js retry polling is active");
         }
 
-        try_bind_legacy_hacker(ws, deferred_events);
+        bool bound = try_bind_legacy_hacker(ws, deferred_events);
+        if (!bound && !redux_ready) {
+            // On cold start `app.chunk.js` may not have wrapped `channel.registerCall` yet.
+            constexpr int kMaxBindRetries = 15;
+            for (int attempt = 0; attempt < kMaxBindRetries && !should_stop(external_stop);
+                 ++attempt) {
+                sleep_interruptible(400, external_stop);
+                if (should_stop(external_stop)) {
+                    break;
+                }
+                if (try_bind_legacy_hacker(ws, deferred_events)) {
+                    bound = true;
+                    break;
+                }
+            }
+        }
+        if (!bound) {
+            log::warn("LegacyHacker not found in registerCall scopes; using native/DOM fallbacks");
+        }
 
         const auto attach_id = next_id();
         constexpr std::string_view kAttachNativeExpr =
@@ -345,7 +366,7 @@ private:
             return std::unexpected(r.error());
         }
 
-        if (auto r = inject_observer(**ws, deferred_events); !r) {
+        if (auto r = inject_observer(**ws, deferred_events, external_stop); !r) {
             return std::unexpected(r.error());
         }
 
@@ -366,7 +387,7 @@ private:
             if (process_inbound_message(*msg, state, true)) {
                 log::info("renderer context reloaded; re-injecting observer");
                 std::vector<std::string> reinject_deferred;
-                if (auto r = inject_observer(**ws, reinject_deferred); !r) {
+                if (auto r = inject_observer(**ws, reinject_deferred, external_stop); !r) {
                     log::warn("re-injection after reload failed: {}", r.error());
                     break;
                 }
