@@ -1,7 +1,6 @@
 module;
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -13,7 +12,6 @@ module;
 #include <string>
 #include <string_view>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -54,18 +52,33 @@ constexpr std::string_view kProbeLegacyHackerFn = R"JS(function() {
   return false;
 })JS";
 
-constexpr std::array<std::pair<SmtcCommandKind, std::string_view>, 4> kActionCommands{{
-    {SmtcCommandKind::Play, "play"},
-    {SmtcCommandKind::Pause, "pause"},
-    {SmtcCommandKind::Next, "next"},
-    {SmtcCommandKind::Previous, "prev"},
-}};
+/// Maps a `TransportAction` to the JS dispatch verb expected by `bootstrap.js`.
+constexpr auto transport_action_name(TransportAction action) noexcept -> std::string_view {
+    switch (action) {
+        case TransportAction::Play:
+            return "play";
+        case TransportAction::Pause:
+            return "pause";
+        case TransportAction::Next:
+            return "next";
+        case TransportAction::Previous:
+            return "prev";
+    }
+    std::unreachable();
+}
 
-constexpr std::array<std::pair<RepeatMode, std::string_view>, 3> kRepeatCommandNames{{
-    {RepeatMode::None, "none"},
-    {RepeatMode::Track, "track"},
-    {RepeatMode::List, "list"},
-}};
+/// Maps a `RepeatMode` to the JS dispatch mode name expected by `bootstrap.js`.
+constexpr auto repeat_mode_name(RepeatMode mode) noexcept -> std::string_view {
+    switch (mode) {
+        case RepeatMode::None:
+            return "none";
+        case RepeatMode::Track:
+            return "track";
+        case RepeatMode::List:
+            return "list";
+    }
+    std::unreachable();
+}
 
 /// Returns a monotonic steady-clock timestamp in milliseconds for drift and debounce calculations.
 auto monotonic_ms() noexcept -> std::int64_t {
@@ -413,100 +426,103 @@ private:
             return false;
         }
 
-        if (std::holds_alternative<cdp::RendererReloadedEvent>(**parsed)) {
-            return allow_reinject;
-        }
-
         const auto now_ms = detail::monotonic_ms();
+        bool reinject = false;
         std::scoped_lock _(state_mutex_);
 
-        std::visit(
-            [&](const auto& ev) {
-                using T = std::decay_t<decltype(ev)>;
-                if constexpr (std::is_same_v<T, cdp::AudioLoadEvent>) {
-                    log::debug("audioplayer.onLoad play_id={} duration={:.3f}s", ev.play_id,
-                               ev.duration_sec);
-                    state.on_audio_load(ev.play_id, ev.duration_sec, now_ms);
-                } else if constexpr (std::is_same_v<T, cdp::PlayProgressEvent>) {
-                    state.on_play_progress(ev.play_id, ev.position_sec, ev.buffered_ratio, now_ms);
-                } else if constexpr (std::is_same_v<T, cdp::NativePlayStateEvent>) {
-                    log::debug("audioplayer.onPlayState play_id={} tag={} state={}", ev.play_id,
-                               ev.tag, ev.state);
-                    state.on_native_play_state(ev.play_id, ev.state, now_ms);
-                } else if constexpr (std::is_same_v<T, cdp::SeekEvent>) {
-                    log::debug("audioplayer.onSeek play_id={} target={:.3f}s", ev.play_id,
-                               ev.target_sec);
-                    state.on_seek(ev.play_id, ev.target_sec, now_ms);
-                } else if constexpr (std::is_same_v<T, cdp::BufferingEvent>) {
-                    log::debug("audioplayer.onBuffering play_id={} buffering={}", ev.play_id,
-                               ev.is_buffering);
-                    state.on_buffering(ev.play_id, ev.is_buffering, now_ms);
-                } else if constexpr (std::is_same_v<T, cdp::TrackSnapshotEvent>) {
-                    std::optional<std::string_view> mode;
-                    if (ev.playing_mode) {
-                        mode = *ev.playing_mode;
-                    }
-                    const bool changed =
-                        state.on_track_snapshot(ev.metadata, ev.redux_playing_state, mode,
-                                                ev.playing_speed, now_ms, ev.play_id);
-                    if (changed && !ev.metadata.title.empty()) {
-                        log::info("track: {} - {}", ev.metadata.title,
-                                  ev.metadata.formatted_artists());
-                    }
-                }
-            },
-            **parsed);
+        std::visit(Overloaded{
+                       [&](const cdp::RendererReloadedEvent&) { reinject = allow_reinject; },
+                       [&](const cdp::AudioLoadEvent& ev) {
+                           log::debug("audioplayer.onLoad play_id={} duration={:.3f}s", ev.play_id,
+                                      ev.duration_sec);
+                           state.on_audio_load(ev.play_id, ev.duration_sec, now_ms);
+                       },
+                       [&](const cdp::PlayProgressEvent& ev) {
+                           state.on_play_progress(ev.play_id, ev.position_sec, ev.buffered_ratio,
+                                                  now_ms);
+                       },
+                       [&](const cdp::NativePlayStateEvent& ev) {
+                           log::debug("audioplayer.onPlayState play_id={} tag={} state={}",
+                                      ev.play_id, ev.tag, ev.state);
+                           state.on_native_play_state(ev.play_id, ev.state, now_ms);
+                       },
+                       [&](const cdp::SeekEvent& ev) {
+                           log::debug("audioplayer.onSeek play_id={} target={:.3f}s", ev.play_id,
+                                      ev.target_sec);
+                           state.on_seek(ev.play_id, ev.target_sec, now_ms);
+                       },
+                       [&](const cdp::BufferingEvent& ev) {
+                           log::debug("audioplayer.onBuffering play_id={} buffering={}", ev.play_id,
+                                      ev.is_buffering);
+                           state.on_buffering(ev.play_id, ev.is_buffering, now_ms);
+                       },
+                       [&](const cdp::TrackSnapshotEvent& ev) {
+                           std::optional<std::string_view> mode;
+                           if (ev.playing_mode) {
+                               mode = *ev.playing_mode;
+                           }
+                           const bool changed =
+                               state.on_track_snapshot(ev.metadata, ev.redux_playing_state, mode,
+                                                       ev.playing_speed, now_ms, ev.play_id);
+                           if (changed && !ev.metadata.title.empty()) {
+                               log::info("track: {} - {}", ev.metadata.title,
+                                         ev.metadata.formatted_artists());
+                           }
+                       },
+                   },
+                   **parsed);
 
-        return false;
+        return reinject;
     }
 
     /// Translates an inbound SMTC user control event into a `Runtime.evaluate` dispatch call.
     /// @param cmd Command emitted by Windows SMTC (runs on a WinRT thread-pool thread).
     /// @param state Shared state machine updated optimistically on seek.
     auto handle_smtc_command(const SmtcCommand& cmd, PlayerStateMachine& state) -> void {
-        std::string expr;
-
-        if (const auto it = std::ranges::find(detail::kActionCommands, cmd.kind,
-                                              &std::pair<SmtcCommandKind, std::string_view>::first);
-            it != detail::kActionCommands.end()) {
-            expr = std::format("window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('{}')",
-                               it->second);
-        } else if (cmd.kind == SmtcCommandKind::Seek) {
-            const auto now_ms = detail::monotonic_ms();
-            std::int64_t native_target_ms = cmd.position_ms;
-            std::string play_id;
-            {
-                std::scoped_lock _(state_mutex_);
-                native_target_ms = state.on_user_seek_requested(cmd.position_ms, now_ms);
-                play_id = state.current_play_id();
-            }
-            const double sec = static_cast<double>(native_target_ms) / 1000.0;
-            log::debug("SMTC seek requested -> smtc={}ms native={:.3f}s (play_id={})",
-                       cmd.position_ms, sec, play_id);
-            expr = std::format(
-                "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('seek', {:.6f})", sec);
-        } else if (cmd.kind == SmtcCommandKind::SetShuffle) {
-            log::debug("SMTC shuffle requested -> {}", cmd.shuffle);
-            expr = std::format(
-                "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('shuffle', {})",
-                cmd.shuffle ? "true" : "false");
-        } else if (cmd.kind == SmtcCommandKind::SetRepeat) {
-            const auto it = std::ranges::find(detail::kRepeatCommandNames, cmd.repeat,
-                                              &std::pair<RepeatMode, std::string_view>::first);
-            const std::string_view mode_name =
-                it != detail::kRepeatCommandNames.end() ? it->second : "list";
-            log::debug("SMTC repeat requested -> {}", mode_name);
-            expr = std::format(
-                "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('repeat', '{}')",
-                mode_name);
-        } else if (cmd.kind == SmtcCommandKind::SetPlaybackRate) {
-            log::debug("SMTC playback rate requested -> {:.3f}", cmd.playback_rate);
-            expr = std::format(
-                "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('rate', {:.3f})",
-                cmd.playback_rate);
-        } else {
-            return;
-        }
+        const std::string expr = std::visit(
+            Overloaded{
+                [](TransportAction action) {
+                    return std::format(
+                        "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('{}')",
+                        detail::transport_action_name(action));
+                },
+                [&](const SeekCommand& seek) {
+                    const auto now_ms = detail::monotonic_ms();
+                    std::int64_t native_target_ms = seek.position_ms;
+                    std::string play_id;
+                    {
+                        std::scoped_lock _(state_mutex_);
+                        native_target_ms = state.on_user_seek_requested(seek.position_ms, now_ms);
+                        play_id = state.current_play_id();
+                    }
+                    const double sec = static_cast<double>(native_target_ms) / 1000.0;
+                    log::debug("SMTC seek requested -> smtc={}ms native={:.3f}s (play_id={})",
+                               seek.position_ms, sec, play_id);
+                    return std::format(
+                        "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('seek', {:.6f})",
+                        sec);
+                },
+                [](const SetShuffleCommand& shuffle) {
+                    log::debug("SMTC shuffle requested -> {}", shuffle.enabled);
+                    return std::format(
+                        "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('shuffle', {})",
+                        shuffle.enabled ? "true" : "false");
+                },
+                [](const SetRepeatCommand& repeat) {
+                    const std::string_view mode_name = detail::repeat_mode_name(repeat.mode);
+                    log::debug("SMTC repeat requested -> {}", mode_name);
+                    return std::format(
+                        "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('repeat', '{}')",
+                        mode_name);
+                },
+                [](const SetPlaybackRateCommand& rate) {
+                    log::debug("SMTC playback rate requested -> {:.3f}", rate.rate);
+                    return std::format(
+                        "window.__ncmSmtcBridge && window.__ncmSmtcBridge.dispatch('rate', {:.3f})",
+                        rate.rate);
+                },
+            },
+            cmd);
 
         const auto req = cdp::build_runtime_evaluate(next_id(), expr);
         std::scoped_lock _(ws_mutex_);

@@ -21,6 +21,7 @@ module;
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 export module ncm_smtc.smtc.winrt;
 
@@ -49,11 +50,11 @@ constexpr std::array<std::pair<RepeatMode, MediaPlaybackAutoRepeatMode>, 3> kRep
     {RepeatMode::List, MediaPlaybackAutoRepeatMode::List},
 }};
 
-constexpr std::array<std::pair<SystemMediaTransportControlsButton, SmtcCommandKind>, 4> kButtonMap{{
-    {SystemMediaTransportControlsButton::Play, SmtcCommandKind::Play},
-    {SystemMediaTransportControlsButton::Pause, SmtcCommandKind::Pause},
-    {SystemMediaTransportControlsButton::Next, SmtcCommandKind::Next},
-    {SystemMediaTransportControlsButton::Previous, SmtcCommandKind::Previous},
+constexpr std::array<std::pair<SystemMediaTransportControlsButton, TransportAction>, 4> kButtonMap{{
+    {SystemMediaTransportControlsButton::Play, TransportAction::Play},
+    {SystemMediaTransportControlsButton::Pause, TransportAction::Pause},
+    {SystemMediaTransportControlsButton::Next, TransportAction::Next},
+    {SystemMediaTransportControlsButton::Previous, TransportAction::Previous},
 }};
 
 /// Translates internal `PlaybackStatus` to WinRT `MediaPlaybackStatus`.
@@ -77,11 +78,11 @@ constexpr auto from_winrt_repeat(MediaPlaybackAutoRepeatMode mode) noexcept -> R
     return it != kRepeatMap.end() ? it->first : RepeatMode::None;
 }
 
-/// Maps a WinRT SMTC hardware/flyout button enum to `SmtcCommandKind`.
+/// Maps a WinRT SMTC hardware/flyout button enum to `TransportAction`.
 constexpr auto map_button(SystemMediaTransportControlsButton button) noexcept
-    -> std::optional<SmtcCommandKind> {
+    -> std::optional<TransportAction> {
     const auto it = std::ranges::find(
-        kButtonMap, button, &std::pair<SystemMediaTransportControlsButton, SmtcCommandKind>::first);
+        kButtonMap, button, &std::pair<SystemMediaTransportControlsButton, TransportAction>::first);
     return it != kButtonMap.end() ? std::optional{it->second} : std::nullopt;
 }
 
@@ -134,16 +135,15 @@ public:
         btn_token_ = smtc_.ButtonPressed(
             [this](const SystemMediaTransportControls&,
                    const SystemMediaTransportControlsButtonPressedEventArgs& args) {
-                if (const auto kind = detail::map_button(args.Button())) {
-                    emit_command(SmtcCommand{.kind = *kind});
+                if (const auto action = detail::map_button(args.Button())) {
+                    emit_command(*action);
                 }
             });
 
         seek_token_ = smtc_.PlaybackPositionChangeRequested(
             [this](const SystemMediaTransportControls&,
                    const PlaybackPositionChangeRequestedEventArgs& args) {
-                emit_command(SmtcCommand{
-                    .kind = SmtcCommandKind::Seek,
+                emit_command(SeekCommand{
                     .position_ms = detail::timespan_to_ms(args.RequestedPlaybackPosition()),
                 });
             });
@@ -151,27 +151,24 @@ public:
         rate_token_ = smtc_.PlaybackRateChangeRequested(
             [this](const SystemMediaTransportControls&,
                    const PlaybackRateChangeRequestedEventArgs& args) {
-                emit_command(SmtcCommand{
-                    .kind = SmtcCommandKind::SetPlaybackRate,
-                    .playback_rate = args.RequestedPlaybackRate(),
+                emit_command(SetPlaybackRateCommand{
+                    .rate = args.RequestedPlaybackRate(),
                 });
             });
 
         shuffle_token_ = smtc_.ShuffleEnabledChangeRequested(
             [this](const SystemMediaTransportControls&,
                    const ShuffleEnabledChangeRequestedEventArgs& args) {
-                emit_command(SmtcCommand{
-                    .kind = SmtcCommandKind::SetShuffle,
-                    .shuffle = args.RequestedShuffleEnabled(),
+                emit_command(SetShuffleCommand{
+                    .enabled = args.RequestedShuffleEnabled(),
                 });
             });
 
         repeat_token_ = smtc_.AutoRepeatModeChangeRequested(
             [this](const SystemMediaTransportControls&,
                    const AutoRepeatModeChangeRequestedEventArgs& args) {
-                emit_command(SmtcCommand{
-                    .kind = SmtcCommandKind::SetRepeat,
-                    .repeat = detail::from_winrt_repeat(args.RequestedAutoRepeatMode()),
+                emit_command(SetRepeatCommand{
+                    .mode = detail::from_winrt_repeat(args.RequestedAutoRepeatMode()),
                 });
             });
     }

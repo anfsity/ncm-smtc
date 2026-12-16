@@ -3,6 +3,7 @@ module;
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 export module ncm_smtc.core.types;
@@ -82,26 +83,46 @@ struct TrackMetadata {
     }
 };
 
-/// Inbound user control event emitted by Windows SMTC.
-enum class SmtcCommandKind : std::uint8_t {
+/// Overloaded callable adapter for exhaustive `std::visit` dispatch on `std::variant`.
+template <typename... Fs>
+struct Overloaded : Fs... {
+    using Fs::operator()...;
+};
+
+template <typename... Fs>
+Overloaded(Fs...) -> Overloaded<Fs...>;
+
+/// Transport button action emitted by Windows SMTC.
+enum class TransportAction : std::uint8_t {
     Play,
     Pause,
     Next,
     Previous,
-    Seek,
-    SetShuffle,
-    SetRepeat,
-    SetPlaybackRate,
 };
 
-/// Payload accompanying an inbound SMTC control event.
-struct SmtcCommand {
-    SmtcCommandKind kind = SmtcCommandKind::Play;
+/// Target position payload for an inbound SMTC seek request.
+struct SeekCommand {
     std::int64_t position_ms = 0;
-    bool shuffle = false;
-    RepeatMode repeat = RepeatMode::None;
-    double playback_rate = 1.0;
 };
+
+/// Toggle payload for an inbound SMTC shuffle request.
+struct SetShuffleCommand {
+    bool enabled = false;
+};
+
+/// Mode payload for an inbound SMTC repeat request.
+struct SetRepeatCommand {
+    RepeatMode mode = RepeatMode::None;
+};
+
+/// Multiplier payload for an inbound SMTC playback rate request.
+struct SetPlaybackRateCommand {
+    double rate = 1.0;
+};
+
+/// Inbound user control event emitted by Windows SMTC.
+using SmtcCommand = std::variant<TransportAction, SeekCommand, SetShuffleCommand, SetRepeatCommand,
+                                 SetPlaybackRateCommand>;
 
 /// Decodes a UTF-8 byte sequence into Windows UTF-16 (`std::wstring`), replacing malformed bytes
 /// with U+FFFD and encoding supplementary code points as surrogate pairs.

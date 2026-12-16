@@ -1,5 +1,6 @@
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 
 #include <boost/ut.hpp>
@@ -244,6 +245,50 @@ auto register_cdp_protocol_tests() -> void {
             const std::string sample = "前前前世 - そらる / まふまふ 🎵";
             const std::wstring wide = utf8_to_utf16(sample);
             expect(utf16_to_utf8(wide) == sample);
+        };
+
+        "dispatches SmtcCommand sum type exhaustively via Overloaded"_test = [] {
+            static_assert(std::is_trivially_copyable_v<SmtcCommand>);
+
+            const auto describe = [](const SmtcCommand& cmd) -> std::string {
+                return std::visit(Overloaded{
+                                      [](TransportAction action) -> std::string {
+                                          switch (action) {
+                                              case TransportAction::Play:
+                                                  return "play";
+                                              case TransportAction::Pause:
+                                                  return "pause";
+                                              case TransportAction::Next:
+                                                  return "next";
+                                              case TransportAction::Previous:
+                                                  return "prev";
+                                          }
+                                          return "";
+                                      },
+                                      [](const SeekCommand& s) -> std::string {
+                                          return "seek:" + std::to_string(s.position_ms);
+                                      },
+                                      [](const SetShuffleCommand& s) -> std::string {
+                                          return s.enabled ? "shuffle:on" : "shuffle:off";
+                                      },
+                                      [](const SetRepeatCommand& r) -> std::string {
+                                          return r.mode == RepeatMode::Track ? "repeat:track"
+                                                                             : "repeat:other";
+                                      },
+                                      [](const SetPlaybackRateCommand& r) -> std::string {
+                                          return r.rate > 1.0 ? "rate:fast" : "rate:normal";
+                                      },
+                                  },
+                                  cmd);
+            };
+
+            expect(describe(TransportAction::Play) == std::string{"play"});
+            expect(describe(TransportAction::Previous) == std::string{"prev"});
+            expect(describe(SeekCommand{.position_ms = 42000}) == std::string{"seek:42000"});
+            expect(describe(SetShuffleCommand{.enabled = true}) == std::string{"shuffle:on"});
+            expect(describe(SetRepeatCommand{.mode = RepeatMode::Track}) ==
+                   std::string{"repeat:track"});
+            expect(describe(SetPlaybackRateCommand{.rate = 1.5}) == std::string{"rate:fast"});
         };
     };
 }
