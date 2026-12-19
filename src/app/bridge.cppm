@@ -44,13 +44,33 @@ static_assert(!kBootstrapScript.empty(),
 // both `'function'` and `'object'` locates it without hardcoding webpack-minified variable names.
 constexpr std::string_view kProbeLegacyHackerFn = R"JS(function() {
   if (this && (typeof this === 'object' || typeof this === 'function') && this.REGISTER_CALL_STUB) {
-    if (window.__ncmSmtcBridge) {
-      window.__ncmSmtcBridge.legacyHacker = this;
+    if (!window.__ncmSmtcBridge) {
+      return false;
     }
+    window.__ncmSmtcBridge.legacyHacker = this;
     return true;
   }
   return false;
 })JS";
+
+enum class InjectOutcome : std::uint8_t {
+    Ready,
+    ContextReloaded,
+};
+
+/// Scans newly buffered CDP events starting at `scanned_index` for a default-context reload.
+auto has_renderer_reload(const std::vector<std::string>& events, std::size_t& scanned_index)
+    -> bool {
+    for (std::size_t i = scanned_index; i < events.size(); ++i) {
+        auto parsed = cdp::parse_cdp_message(events[i], kBindingName);
+        if (parsed && *parsed && std::holds_alternative<cdp::RendererReloadedEvent>(**parsed)) {
+            scanned_index = events.size();
+            return true;
+        }
+    }
+    scanned_index = events.size();
+    return false;
+}
 
 /// Maps a `TransportAction` to the JS dispatch verb expected by `bootstrap.js`.
 constexpr auto transport_action_name(TransportAction action) noexcept -> std::string_view {
@@ -258,11 +278,14 @@ private:
 
     /// Injects `bootstrap.js`, binds `LegacyHacker` (retrying on cold start until the app bundle
     /// wraps `window.channel.registerCall`), attaches native listeners onto free slots, and
-    /// optionally disables NetEase's built-in SMTC. Safe to re-run after page reload.
+    /// optionally disables NetEase's built-in SMTC. Returns `ContextReloaded` immediately if a
+    /// page navigation invalidates the execution context mid-injection.
     [[nodiscard]] auto inject_observer(cdp::WebSocketClient& ws,
                                        std::vector<std::string>& deferred_events,
                                        const std::atomic<bool>& external_stop)
-        -> std::expected<void, std::string> {
+        -> std::expected<detail::InjectOutcome, std::string> {
+        std::size_t scanned = 0;
+
         const auto bind_id = next_id();
         if (auto r = cdp_call(ws, bind_id, cdp::build_add_binding(bind_id, detail::kBindingName),
                               deferred_events);
@@ -277,12 +300,19 @@ private:
         if (!boot_res) {
             return std::unexpected(boot_res.error());
         }
+        if (detail::has_renderer_reload(deferred_events, scanned)) {
+            return detail::InjectOutcome::ContextReloaded;
+        }
+
         const bool redux_ready = cdp::extract_remote_bool(*boot_res).value_or(false);
         if (!redux_ready) {
             log::debug("Redux store not mounted yet; bootstrap.js retry polling is active");
         }
 
         bool bound = try_bind_legacy_hacker(ws, deferred_events);
+        if (detail::has_renderer_reload(deferred_events, scanned)) {
+            return detail::InjectOutcome::ContextReloaded;
+        }
         if (!bound && !redux_ready) {
             // On cold start `app.chunk.js` may not have wrapped `channel.registerCall` yet.
             constexpr int kMaxBindRetries = 15;
@@ -292,7 +322,11 @@ private:
                 if (should_stop(external_stop)) {
                     break;
                 }
-                if (try_bind_legacy_hacker(ws, deferred_events)) {
+                const bool found = try_bind_legacy_hacker(ws, deferred_events);
+                if (detail::has_renderer_reload(deferred_events, scanned)) {
+                    return detail::InjectOutcome::ContextReloaded;
+                }
+                if (found) {
                     bound = true;
                     break;
                 }
@@ -311,6 +345,9 @@ private:
             !r) {
             return std::unexpected(r.error());
         }
+        if (detail::has_renderer_reload(deferred_events, scanned)) {
+            return detail::InjectOutcome::ContextReloaded;
+        }
 
         if (!config_.keep_builtin_smtc) {
             const auto disable_id = next_id();
@@ -327,7 +364,37 @@ private:
             }
         }
 
-        return {};
+        return detail::InjectOutcome::Ready;
+    }
+
+    /// Runs `inject_observer`, drains buffered events into `state`, and retries up to 5 times if
+    /// the renderer navigates mid-injection.
+    [[nodiscard]] auto inject_and_drain(cdp::WebSocketClient& ws, PlayerStateMachine& state,
+                                        const std::atomic<bool>& external_stop)
+        -> std::expected<void, std::string> {
+        constexpr int kMaxReloadReinjects = 5;
+        for (int attempt = 0; attempt < kMaxReloadReinjects && !should_stop(external_stop);
+             ++attempt) {
+            std::vector<std::string> inject_events;
+            auto outcome = inject_observer(ws, inject_events, external_stop);
+            if (!outcome) {
+                return std::unexpected(outcome.error());
+            }
+
+            bool reloaded = (*outcome == detail::InjectOutcome::ContextReloaded);
+            for (const auto& msg : inject_events) {
+                reloaded |= process_inbound_message(msg, state);
+            }
+            if (!reloaded) {
+                return {};
+            }
+            log::info("renderer context reloaded during injection; re-injecting observer");
+        }
+
+        if (should_stop(external_stop)) {
+            return {};
+        }
+        return std::unexpected("renderer reloaded repeatedly during injection");
     }
 
     /// Discovers NetEase's main page, attaches CDP, injects the observer, and pumps inbound events
@@ -370,24 +437,17 @@ private:
         };
         const ActiveWsGuard _{this};
 
-        std::vector<std::string> deferred_events;
-
+        // Ignore the initial Runtime.executionContextCreated emitted during Runtime.enable.
+        std::vector<std::string> enable_events;
         const auto enable_id = next_id();
-        if (auto r =
-                cdp_call(**ws, enable_id, cdp::build_runtime_enable(enable_id), deferred_events);
+        if (auto r = cdp_call(**ws, enable_id, cdp::build_runtime_enable(enable_id), enable_events);
             !r) {
             return std::unexpected(r.error());
         }
 
-        if (auto r = inject_observer(**ws, deferred_events, external_stop); !r) {
+        if (auto r = inject_and_drain(**ws, state, external_stop); !r) {
             return std::unexpected(r.error());
         }
-
-        // Ignore initial Runtime.executionContextCreated emitted during Runtime.enable bootstrap.
-        for (const auto& msg : deferred_events) {
-            static_cast<void>(process_inbound_message(msg, state, false));
-        }
-        deferred_events.clear();
 
         while (!should_stop(external_stop)) {
             auto msg = (*ws)->receive_text();
@@ -397,15 +457,11 @@ private:
                 }
                 break;
             }
-            if (process_inbound_message(*msg, state, true)) {
+            if (process_inbound_message(*msg, state)) {
                 log::info("renderer context reloaded; re-injecting observer");
-                std::vector<std::string> reinject_deferred;
-                if (auto r = inject_observer(**ws, reinject_deferred, external_stop); !r) {
+                if (auto r = inject_and_drain(**ws, state, external_stop); !r) {
                     log::warn("re-injection after reload failed: {}", r.error());
                     break;
-                }
-                for (const auto& queued : reinject_deferred) {
-                    static_cast<void>(process_inbound_message(queued, state, false));
                 }
             }
         }
@@ -415,8 +471,7 @@ private:
 
     /// Decodes a single CDP WebSocket frame and feeds it into `PlayerStateMachine`.
     /// Returns true if a default renderer reload occurred and the caller should re-inject.
-    auto process_inbound_message(std::string_view raw_json, PlayerStateMachine& state,
-                                 bool allow_reinject) -> bool {
+    auto process_inbound_message(std::string_view raw_json, PlayerStateMachine& state) -> bool {
         auto parsed = cdp::parse_cdp_message(raw_json, detail::kBindingName);
         if (!parsed) {
             log::debug("ignoring malformed CDP message: {}", parsed.error());
@@ -431,7 +486,7 @@ private:
         std::scoped_lock _(state_mutex_);
 
         std::visit(Overloaded{
-                       [&](const cdp::RendererReloadedEvent&) { reinject = allow_reinject; },
+                       [&](const cdp::RendererReloadedEvent&) { reinject = true; },
                        [&](const cdp::AudioLoadEvent& ev) {
                            log::debug("audioplayer.onLoad play_id={} duration={:.3f}s", ev.play_id,
                                       ev.duration_sec);
