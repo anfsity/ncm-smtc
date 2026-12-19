@@ -77,7 +77,6 @@ auto main(int argc, char** argv) -> int {
     }
 
     ncm_smtc::log::set_level(parsed->log_level);
-    // TODO(app): default to %LOCALAPPDATA%\ncm-smtc\ncm-smtc.log when running headless/tray mode.
     if (!parsed->log_file.empty()) {
         if (auto res = ncm_smtc::log::set_log_file(parsed->log_file); !res) {
             std::fprintf(stderr, "error: %s\n", res.error().c_str());
