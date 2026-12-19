@@ -54,8 +54,9 @@ Download `ncm-smtc-<version>-win-x64.zip` from [**GitHub Releases**](https://git
 Extract the zip and run the bundled PowerShell script:
 
 ```powershell
-# Installs to %LOCALAPPDATA%\ncm-smtc, patches NetEase shortcuts + autostart,
-# registers silent autostart for ncm-smtc (no console window), and starts it now.
+# Installs ncm-smtcw.exe (background) + ncm-smtc.exe (CLI) to %LOCALAPPDATA%\ncm-smtc,
+# patches NetEase shortcuts + autostart, registers ncm-smtcw.exe directly in the Windows
+# Startup list (no console window or conhost wrapper), and starts it now.
 # Run in an elevated PowerShell if you also want Public Desktop / All-Users Start Menu shortcuts patched.
 .\install.ps1
 ```
@@ -98,7 +99,7 @@ Requires Windows x64, **Clang 22+/23** (`clang++`, `clang-scan-deps`), **VS 2022
 
 ```powershell
 pixi run test           # configure, build dev preset, run unit tests
-pixi run build-release  # build standalone static-CRT build/release/ncm-smtc.exe
+pixi run build-release  # build standalone static-CRT build/release/ncm-smtc.exe and ncm-smtcw.exe
 pixi run -e format format-check
 ```
 

@@ -55,10 +55,19 @@ jobs:
         run: |
           .\build\release\ncm-smtc.exe --version
           .\build\release\ncm-smtc.exe --help
+          if (-not (Test-Path build/release/ncm-smtcw.exe)) {
+            throw "build/release/ncm-smtcw.exe not found"
+          }
+          $guiProc = Start-Process -FilePath .\build\release\ncm-smtcw.exe -ArgumentList "--version" -Wait -PassThru
+          if ($guiProc.ExitCode -ne 0) {
+            throw "ncm-smtcw.exe --version exited with $($guiProc.ExitCode)"
+          }
 
       - name: Upload Release executable artifact
         uses: actions/upload-artifact@v4
         with:
           name: ncm-smtc-win-x64
-          path: build/release/ncm-smtc.exe
+          path: |
+            build/release/ncm-smtc.exe
+            build/release/ncm-smtcw.exe
           if-no-files-found: error

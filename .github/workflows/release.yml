@@ -40,6 +40,7 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item build/release/ncm-smtc.exe $stage/
+          Copy-Item build/release/ncm-smtcw.exe $stage/
           Copy-Item scripts/install.ps1 $stage/
           Copy-Item scripts/uninstall.ps1 $stage/
           Copy-Item README.md $stage/
@@ -48,10 +49,12 @@ jobs:
           Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
           $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           $exeHash = (Get-FileHash build/release/ncm-smtc.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $guiHash = (Get-FileHash build/release/ncm-smtcw.exe -Algorithm SHA256).Hash.ToLowerInvariant()
 
           @(
             "$zipHash  ncm-smtc-$tag-win-x64.zip"
             "$exeHash  ncm-smtc.exe"
+            "$guiHash  ncm-smtcw.exe"
           ) | Set-Content -Path dist/SHA256SUMS.txt -Encoding ASCII
 
       - name: Publish GitHub Release
