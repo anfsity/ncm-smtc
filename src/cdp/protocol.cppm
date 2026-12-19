@@ -278,12 +278,17 @@ export namespace ncm_smtc::cdp {
 }
 
 /// Picks NetEase's main renderer page (`orpheus://orpheus/pub/app.html`), falling back to the
-/// first debuggable `page` target if `app.html` is absent.
+/// first non-transient debuggable `page` target (skipping empty URLs, `about:blank`, and
+/// `start.html` launcher pages) if `app.html` is absent.
 /// @param targets Parsed targets from `/json/list`.
 [[nodiscard]] auto select_main_page(std::span<const CdpTarget> targets)
     -> std::optional<CdpTarget> {
     const auto is_page = [](const CdpTarget& t) {
         return t.type == "page" && !t.webSocketDebuggerUrl.empty();
+    };
+    const auto is_transient = [](const CdpTarget& t) {
+        return t.url.empty() || t.url == "about:blank" ||
+               t.url.find("/start.html") != std::string::npos;
     };
     if (const auto it = std::ranges::find_if(targets,
                                              [&](const CdpTarget& t) {
@@ -293,7 +298,9 @@ export namespace ncm_smtc::cdp {
         it != targets.end()) {
         return *it;
     }
-    if (const auto it = std::ranges::find_if(targets, is_page); it != targets.end()) {
+    if (const auto it = std::ranges::find_if(
+            targets, [&](const CdpTarget& t) { return is_page(t) && !is_transient(t); });
+        it != targets.end()) {
         return *it;
     }
     return std::nullopt;

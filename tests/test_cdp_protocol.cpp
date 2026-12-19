@@ -51,6 +51,79 @@ auto register_cdp_protocol_tests() -> void {
                    std::string{"ws://127.0.0.1:19222/devtools/page/main-page"});
         };
 
+        "skips transient startup and blank pages when selecting main page"_test = [] {
+            constexpr std::string_view kStartupOnlyJson = R"JSON([
+              {
+                "id": "blank",
+                "type": "page",
+                "title": "",
+                "url": "about:blank",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/blank"
+              },
+              {
+                "id": "empty",
+                "type": "page",
+                "title": "",
+                "url": "",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/empty"
+              },
+              {
+                "id": "launcher",
+                "type": "page",
+                "title": "",
+                "url": "orpheus://native/start.html?action=autorun",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/launcher"
+              }
+            ])JSON";
+            const auto startup_targets = parse_targets(kStartupOnlyJson);
+            expect(startup_targets.has_value());
+            expect(!select_main_page(*startup_targets).has_value());
+
+            constexpr std::string_view kStartupAndAppJson = R"JSON([
+              {
+                "id": "launcher",
+                "type": "page",
+                "title": "",
+                "url": "orpheus://native/start.html?action=autorun",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/launcher"
+              },
+              {
+                "id": "app",
+                "type": "page",
+                "title": "网易云音乐",
+                "url": "orpheus://orpheus/pub/app.html",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/app"
+              }
+            ])JSON";
+            const auto app_targets = parse_targets(kStartupAndAppJson);
+            expect(app_targets.has_value());
+            const auto selected_app = select_main_page(*app_targets);
+            expect(selected_app.has_value());
+            expect(selected_app->id == std::string{"app"});
+
+            constexpr std::string_view kFallbackMainJson = R"JSON([
+              {
+                "id": "launcher",
+                "type": "page",
+                "title": "",
+                "url": "orpheus://native/start.html",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/launcher"
+              },
+              {
+                "id": "alt-main",
+                "type": "page",
+                "title": "网易云音乐",
+                "url": "orpheus://orpheus/pub/main.html",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:19222/devtools/page/alt-main"
+              }
+            ])JSON";
+            const auto fallback_targets = parse_targets(kFallbackMainJson);
+            expect(fallback_targets.has_value());
+            const auto selected_fallback = select_main_page(*fallback_targets);
+            expect(selected_fallback.has_value());
+            expect(selected_fallback->id == std::string{"alt-main"});
+        };
+
         "parses named audioplayer.onLoad event and ignores extra future fields"_test = [] {
             constexpr std::string_view kMsg = R"JSON({
               "method": "Runtime.bindingCalled",
