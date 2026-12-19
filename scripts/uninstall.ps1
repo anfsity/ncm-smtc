@@ -3,8 +3,8 @@
     Uninstalls ncm-smtc and restores NetEase Cloud Music shortcuts and autostart entries.
 
 .DESCRIPTION
-    1. Stops any running ncm-smtc process.
-    2. Removes HKCU\...\Run\ncm-smtc autostart.
+    1. Stops any running ncm-smtc / ncm-smtcw processes.
+    2. Removes HKCU\...\Run\ncm-smtc and StartupApproved\Run\ncm-smtc autostart entries.
     3. Restores NetEase Cloud Music shortcuts from byte-exact backups (or strips the CDP flag
        and clears any injected System.AppUserModel.ID in-place) and restores HKCU Run autostart.
     4. Removes %LOCALAPPDATA%\ncm-smtc (unless -KeepLogs is passed).
@@ -23,6 +23,7 @@ $ErrorActionPreference = "Stop"
 $InstallDir = Join-Path $env:LOCALAPPDATA "ncm-smtc"
 $StateFile = Join-Path $InstallDir "install-state.json"
 $RunKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$StartupApprovedKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 if (-not ("NcmUninstallShortcutHelper" -as [type])) {
     Add-Type -TypeDefinition @"
@@ -241,19 +242,24 @@ function Remove-CdpFlag([string]$ArgLine) {
     return ($ArgLine -replace '(?:^|\s)--remote-debugging-port=\d+', '').Trim()
 }
 
-# 1. Stop running ncm-smtc processes.
-$procs = Get-Process -Name "ncm-smtc" -ErrorAction SilentlyContinue
+# 1. Stop running ncm-smtc / ncm-smtcw processes.
+$procs = Get-Process -Name "ncm-smtc", "ncm-smtcw" -ErrorAction SilentlyContinue
 if ($procs) {
     $procs | Stop-Process -Force
     Start-Sleep -Milliseconds 200
     Write-Host "[OK] Stopped ncm-smtc"
 }
 
-# 2. Remove ncm-smtc HKCU autostart entry.
+# 2. Remove ncm-smtc HKCU autostart and StartupApproved entries.
 $runProps = Get-ItemProperty -Path $RunKeyPath -ErrorAction SilentlyContinue
 if ($runProps -and ($runProps.PSObject.Properties.Name -contains "ncm-smtc")) {
     Remove-ItemProperty -Path $RunKeyPath -Name "ncm-smtc"
     Write-Host "[OK] Removed autostart (HKCU\...\Run\ncm-smtc)"
+}
+$approvedProps = Get-ItemProperty -Path $StartupApprovedKeyPath -ErrorAction SilentlyContinue
+if ($approvedProps -and ($approvedProps.PSObject.Properties.Name -contains "ncm-smtc")) {
+    Remove-ItemProperty -Path $StartupApprovedKeyPath -Name "ncm-smtc"
+    Write-Host "[OK] Removed startup approval entry (HKCU\...\StartupApproved\Run\ncm-smtc)"
 }
 
 # 3. Restore NetEase Cloud Music HKCU autostart entry.

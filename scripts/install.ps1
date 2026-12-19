@@ -3,13 +3,16 @@
     Installs ncm-smtc, enables NetEase Cloud Music CDP launch flags, and configures silent autostart.
 
 .DESCRIPTION
-    1. Copies ncm-smtc.exe (and uninstall.ps1) into %LOCALAPPDATA%\ncm-smtc\.
+    1. Copies ncm-smtcw.exe (plus ncm-smtc.exe CLI if present, and uninstall.ps1) into
+       %LOCALAPPDATA%\ncm-smtc\.
     2. Adds --remote-debugging-port=<Port> to NetEase Cloud Music shortcuts and HKCU Run autostart,
        preserving canonical System.AppUserModel.ID via IPropertyStore so Windows Taskbar grouping
        and Start Menu entries stay bound to cloudmusic.exe.
     3. Saves byte-exact backups of untouched shortcuts in %LOCALAPPDATA%\ncm-smtc\backups\.
-    4. Registers silent autostart for ncm-smtc via conhost.exe --headless (no console window flash).
-    5. Starts ncm-smtc in the background immediately.
+    4. Registers ncm-smtcw.exe directly in the Windows Startup list (HKCU\...\Run and
+       StartupApproved\Run) so it appears cleanly in Task Manager / Settings / Argus with no
+       conhost.exe wrapper or console flash.
+    5. Starts ncm-smtcw.exe in the background immediately.
 
 .EXAMPLE
     .\install.ps1
@@ -35,10 +38,12 @@ $ErrorActionPreference = "Stop"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "ncm-smtc"
 $BackupDir = Join-Path $InstallDir "backups"
-$InstalledExe = Join-Path $InstallDir "ncm-smtc.exe"
+$InstalledGuiExe = Join-Path $InstallDir "ncm-smtcw.exe"
+$InstalledCliExe = Join-Path $InstallDir "ncm-smtc.exe"
 $LogFile = Join-Path $InstallDir "ncm-smtc.log"
 $StateFile = Join-Path $InstallDir "install-state.json"
 $RunKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$StartupApprovedKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 $DebugFlag = "--remote-debugging-port=$Port"
 
 if (-not ("NcmShortcutHelper" -as [type])) {
@@ -270,16 +275,16 @@ function Resolve-SourceExe([string]$ExplicitPath) {
     }
 
     $candidates = @(
-        (Join-Path $PSScriptRoot "ncm-smtc.exe"),
-        (Join-Path $PSScriptRoot "..\build\release\ncm-smtc.exe"),
-        (Join-Path $PSScriptRoot "..\build\dev\ncm-smtc.exe")
+        (Join-Path $PSScriptRoot "ncm-smtcw.exe"),
+        (Join-Path $PSScriptRoot "..\build\release\ncm-smtcw.exe"),
+        (Join-Path $PSScriptRoot "..\build\dev\ncm-smtcw.exe")
     )
     foreach ($cand in $candidates) {
         if (Test-Path $cand) {
             return (Resolve-Path $cand).Path
         }
     }
-    throw "Could not find ncm-smtc.exe. Build first or pass -ExePath <path>."
+    throw "Could not find ncm-smtcw.exe. Build first or pass -ExePath <path>."
 }
 
 function Set-CdpFlag([string]$ArgLine, [string]$Flag) {
@@ -348,19 +353,25 @@ if (Test-Path $StateFile) {
     }
 }
 
-# 1. Stop any running instance and install binary into %LOCALAPPDATA%\ncm-smtc.
-Get-Process -Name "ncm-smtc" -ErrorAction SilentlyContinue | Stop-Process -Force
+# 1. Stop any running instance and install binaries into %LOCALAPPDATA%\ncm-smtc.
+Get-Process -Name "ncm-smtc", "ncm-smtcw" -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 200
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
-Copy-Item -Path $sourceExe -Destination $InstalledExe -Force
+Copy-Item -Path $sourceExe -Destination $InstalledGuiExe -Force
+Write-Host "[OK] Installed background binary: $InstalledGuiExe"
+
+$siblingCli = Join-Path (Split-Path -Parent $sourceExe) "ncm-smtc.exe"
+if ((Test-Path $siblingCli) -and (-not $siblingCli.Equals($sourceExe, [System.StringComparison]::OrdinalIgnoreCase))) {
+    Copy-Item -Path $siblingCli -Destination $InstalledCliExe -Force
+    Write-Host "[OK] Installed CLI binary: $InstalledCliExe"
+}
 
 $uninstallSrc = Join-Path $PSScriptRoot "uninstall.ps1"
 if (Test-Path $uninstallSrc) {
     Copy-Item -Path $uninstallSrc -Destination (Join-Path $InstallDir "uninstall.ps1") -Force
 }
-Write-Host "[OK] Installed binary: $InstalledExe"
 
 $patchedShortcuts = @()
 $skippedAdminShortcuts = @()
@@ -425,34 +436,39 @@ if ($runProps -and ($runProps.PSObject.Properties.Name -contains "cloudmusic")) 
     $patchedCloudMusicRun = $true
 }
 
-# 4. Build ncm-smtc launch arguments and register silent HKCU autostart.
+# 4. Build launch arguments and register ncm-smtcw.exe directly in Windows Startup list.
 $ncmArgs = @("--port", $Port, "--timeline-offset-ms", $TimelineOffsetMs, "--log-file", "`"$LogFile`"")
 if ($KeepBuiltinSmtc) {
     $ncmArgs += "--keep-builtin-smtc"
 }
 $ncmArgString = $ncmArgs -join " "
-$headlessCmd = "conhost.exe --headless `"$InstalledExe`" $ncmArgString"
+$startupCmd = "`"$InstalledGuiExe`" $ncmArgString"
 
 if (-not $NoAutostart) {
-    Set-ItemProperty -Path $RunKeyPath -Name "ncm-smtc" -Value $headlessCmd
-    Write-Host "[OK] Registered silent autostart (HKCU\...\Run\ncm-smtc)"
+    Set-ItemProperty -Path $RunKeyPath -Name "ncm-smtc" -Value $startupCmd
+    if (-not (Test-Path $StartupApprovedKeyPath)) {
+        New-Item -Path $StartupApprovedKeyPath -Force | Out-Null
+    }
+    [byte[]]$enabledBytes = @(0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+    New-ItemProperty -Path $StartupApprovedKeyPath -Name "ncm-smtc" -PropertyType Binary -Value $enabledBytes -Force | Out-Null
+    Write-Host "[OK] Registered autostart in Windows Startup list (HKCU\...\Run\ncm-smtc)"
 }
 
 # Save install metadata for uninstall.ps1.
 $state = [PSCustomObject]@{
     port                = $Port
     timeline_offset_ms  = $TimelineOffsetMs
-    installed_exe       = $InstalledExe
+    installed_exe       = $InstalledGuiExe
     patched_shortcuts   = $patchedShortcuts
     shortcut_backups    = $shortcutBackups
     patched_cloudmusic  = $patchedCloudMusicRun
 }
 $state | ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile -Encoding UTF8
 
-# 5. Launch ncm-smtc silently in background.
+# 5. Launch ncm-smtcw.exe directly in background (GUI subsystem, no console window).
 if (-not $NoStart) {
-    Start-Process -FilePath "conhost.exe" -ArgumentList "--headless `"$InstalledExe`" $ncmArgString"
-    Write-Host "[OK] Started ncm-smtc in background (log: $LogFile)"
+    Start-Process -FilePath $InstalledGuiExe -ArgumentList $ncmArgString
+    Write-Host "[OK] Started ncm-smtcw in background (log: $LogFile)"
 }
 
 if ($skippedAdminShortcuts.Count -gt 0) {
